@@ -18,6 +18,9 @@ endif()
 
 include(FetchContent)
 set(FETCHCONTENT_QUIET ON)
+# CMake 4 rejects cmake_minimum_required(VERSION < 3.5); doctest 2.4.11 asks for 3.0.
+# Let such dependencies configure with 3.5 policies (no effect on CMake 3.x).
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Minimum policy version for fetched dependencies")
 
 # --- GLFW -------------------------------------------------------------------
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
