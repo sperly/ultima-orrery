@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 The release workflow publishes the section matching the version in `CMakeLists.txt`.
 
+## [1.0.1] - 2026-12-14
+
+### Fixed
+- Body labels were drawn in the wrong place, and clicking/hovering picked the wrong body, on monitors with
+  display scaling (HiDPI or fractional scale): screen positions are now converted from framebuffer pixels
+  to window coordinates.
+
 ## [1.0.0] - 2026-12-13
 
 First release.

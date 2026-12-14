@@ -69,13 +69,18 @@ void App::setCenter(int c) {
 int App::pickAt(double mx, double my) const {
     // Input is handled before the first scene update: no positions to pick from yet.
     if (scene_.pos.size() != size_t(cat_.size()) || renderer_.width() <= 0) return -1;
+    // The mouse is in window coordinates, projection is in framebuffer pixels: they differ on
+    // scaled (HiDPI / fractional-scale) monitors.
+    const ImVec2 fbScale = ImGui::GetIO().DisplayFramebufferScale;
+    mx *= fbScale.x;
+    my *= fbScale.y;
     int best = -1;
     double bestD = 1e9;
     for (int i = 0; i < cat_.size(); ++i) {
         glm::vec2 s;
         if (!renderer_.project(scene_.pos[size_t(i)], camera_, s)) continue;
         double dist = glm::length(scene_.pos[size_t(i)] - camera_.eye());
-        double rpx = std::max(12.0, scene_.radius[size_t(i)] * renderer_.pixelsPerUnitAt(dist, camera_));
+        double rpx = std::max(12.0 * fbScale.y, scene_.radius[size_t(i)] * renderer_.pixelsPerUnitAt(dist, camera_));
         double d = std::hypot(s.x - mx, s.y - my);
         // Prefer the body whose center is closest on screen, so moons beside a big planet stay clickable.
         if (d < rpx && d < bestD) { bestD = d; best = i; }
@@ -229,12 +234,18 @@ void App::drawLabels() {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     std::vector<glm::vec2> screen(size_t(cat_.size()));
     std::vector<bool> onScreen(size_t(cat_.size()), false);
-    for (int i = 0; i < cat_.size(); ++i) onScreen[size_t(i)] = renderer_.project(scene_.pos[size_t(i)], camera_, screen[size_t(i)]);
+    // Projection gives framebuffer pixels; ImGui draws in window coordinates. They differ on scaled
+    // (HiDPI / fractional-scale) monitors, so convert.
+    const ImVec2 fbScale = ImGui::GetIO().DisplayFramebufferScale;
+    for (int i = 0; i < cat_.size(); ++i) {
+        onScreen[size_t(i)] = renderer_.project(scene_.pos[size_t(i)], camera_, screen[size_t(i)]);
+        screen[size_t(i)] /= glm::vec2(fbScale.x, fbScale.y);
+    }
     for (int i = 0; i < cat_.size(); ++i) {
         if (!onScreen[size_t(i)]) continue;
         const astro::Body& b = cat_[i];
         double dist = glm::length(scene_.pos[size_t(i)] - camera_.eye());
-        double rpx = scene_.radius[size_t(i)] * renderer_.pixelsPerUnitAt(dist, camera_);
+        double rpx = scene_.radius[size_t(i)] * renderer_.pixelsPerUnitAt(dist, camera_) / fbScale.y;
         if (b.kind == astro::BodyKind::Moon && i != st_.follow && i != st_.center) {
             int p = b.parent;
             if (onScreen[size_t(p)] && glm::length(screen[size_t(i)] - screen[size_t(p)]) < 28.0f) continue;
