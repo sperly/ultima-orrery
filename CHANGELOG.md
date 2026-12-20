@@ -3,6 +3,28 @@
 All notable changes to this project are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 The release workflow publishes the section matching the version in `CMakeLists.txt`.
 
+## [1.1.0] - 2026-12-20
+
+### Added
+- Polar axes (`P`, View panel, `--axes`): a line through each body's spin axis, red towards the
+  right-hand-rule spin pole and blue towards the other, with adjustable length and width.
+- First-person view (`V`, right-click "Stand here", `--surface`): stand on any body's surface at a chosen
+  latitude/longitude and look around (right-drag), zoom with the field of view (wheel), track a body
+  with *Look at*, face the Sun, set the eye height, and turn with the body or stay fixed against the stars.
+  Bodies below the horizon are hidden, labels included.
+- Command-line options `--axes`, `--surface`, `--lat`, `--lon`, `--look-at`, `--az`, `--alt`, `--fov`,
+  `--eye-height`.
+
+### Changed
+- Control panel: Time moved up under Reference frame; the first-person and trail sections show only
+  their on/off checkbox until switched on.
+- Clicking picks the body whose disc is under the cursor (nearest first) before falling back to the
+  nearest small body, so the ground in the first-person view hides what is behind it.
+
+### Fixed
+- Hotkeys (H, Space, T, L, ...) stopped working after clicking in the control panel until the 3D view
+  was clicked: ImGui keyboard navigation captured the keyboard. It is now off.
+
 ## [1.0.1] - 2026-12-14
 
 ### Fixed

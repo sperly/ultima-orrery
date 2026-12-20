@@ -1,7 +1,7 @@
 set(CMAKE_WARN_DEPRECATED OFF CACHE BOOL "" FORCE)
 cmake_minimum_required(VERSION 3.24)
 project(ultima_orrery
-  VERSION 1.0.1
+  VERSION 1.1.0
   DESCRIPTION "3D orrery showing solar-system orbits from any body"
   HOMEPAGE_URL "https://github.com/sperly/ultima-orrery"
   LANGUAGES C CXX)

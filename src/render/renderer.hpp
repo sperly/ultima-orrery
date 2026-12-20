@@ -22,6 +22,10 @@ struct RenderSettings {
     bool sky = true;
     bool markers = true;
     int msaa = 4;
+    // Polar axes: a line through each body's poles (north half red, south half blue).
+    bool axes = false;
+    float axisLength = 1.8f;   // half-length in body radii
+    float axisWidth = 2.0f;    // pixels
 };
 
 // Per-frame scene description in display units.
@@ -29,9 +33,11 @@ struct SceneFrame {
     std::vector<glm::dvec3> pos;      // display positions
     std::vector<double> radius;       // display radii
     std::vector<glm::dmat3> orient;   // body-fixed -> world
+    std::vector<double> spin;         // +1/-1: spin direction around orient[2] (see Ephemeris::spinSign)
     std::vector<bool> visible;
     std::vector<int> ringBodies;
     int sun = 0;
+    int observer = -1;   // first-person view: body the camera stands on (-1 = none)
 };
 
 class Renderer {
@@ -47,6 +53,8 @@ public:
 
     // Project a display-space point to window pixels. Returns false if behind the camera.
     bool project(const glm::dvec3& p, const Camera& cam, glm::vec2& out) const;
+    // World-space direction of the view ray through window pixel (mx, my).
+    glm::dvec3 rayDir(double mx, double my, const Camera& cam) const;
     double pixelsPerUnitAt(double distance, const Camera& cam) const;
     int width() const { return w_; }
     int height() const { return h_; }
@@ -56,6 +64,7 @@ public:
 private:
     void drawFullscreen();
     void bloom(const RenderSettings& rs);
+    void drawAxes(const SceneFrame& scene, const Camera& cam, const RenderSettings& rs, const glm::mat4& viewProj);
 
     const astro::Catalog* cat_ = nullptr;
     int w_ = 0, h_ = 0, msaa_ = 0;
@@ -70,9 +79,13 @@ private:
     GLBuffer trailVbo_;
     std::vector<GLint> trailFirst_;
     std::vector<GLsizei> trailCount_;
+    std::vector<int> trailBody_;
     std::vector<glm::vec4> trailColors_;
     size_t trailVerts_ = 0, trailCapacity_ = 0;
     double trailEpoch_ = 0;
+
+    GLVertexArray axisVao_;
+    GLBuffer axisVbo_;
 
     GLVertexArray markerVao_;
     GLBuffer markerVbo_;

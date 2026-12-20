@@ -11,6 +11,19 @@
 #include <imgui.h>
 
 namespace {
+constexpr double kDeg = 3.14159265358979323846 / 180.0;
+constexpr double kOrbitFov = 0.8;   // radians
+
+// Distance along the unit ray (o, d) to the sphere (c, r); -1 if missed or if o is inside it.
+double raySphere(const glm::dvec3& o, const glm::dvec3& d, const glm::dvec3& c, double r) {
+    glm::dvec3 oc = o - c;
+    double b = glm::dot(oc, d), cc = glm::dot(oc, oc) - r * r;
+    double disc = b * b - cc;
+    if (cc <= 0 || disc < 0) return -1;
+    double t = -b - std::sqrt(disc);
+    return t > 0 ? t : -1;
+}
+
 double smoothstep(double x) {
     x = std::clamp(x, 0.0, 1.0);
     return x * x * x * (x * (x * 6 - 15) + 10);   // smootherstep
@@ -43,6 +56,24 @@ bool App::init(GLFWwindow* window, const LaunchOptions& opt) {
     if (opt.paused || !opt.shot.empty()) st_.clock.paused = opt.paused;
     if (opt.distance > 0) camera_.distance = camera_.smoothDistance = opt.distance;
     if (opt.pitchDeg > -900) camera_.pitch = opt.pitchDeg * 3.14159265358979 / 180.0;
+    if (opt.axes) st_.render.axes = true;
+    if (!opt.surface.empty()) {
+        int b = cat_.find(opt.surface);
+        if (b < 0) std::fprintf(stderr, "unknown body '%s'\n", opt.surface.c_str());
+        else {
+            SurfaceView& sv = st_.surface;
+            sv.enabled = true;
+            sv.body = b;
+            sv.latDeg = std::clamp(opt.lat, -90.0, 90.0);
+            sv.lonDeg = opt.lon;
+            if (opt.fov > 0) sv.fovDeg = std::clamp(opt.fov, 5.0, 120.0);
+            if (opt.eyeHeight > 0) sv.heightPct = opt.eyeHeight;
+            if (!opt.lookAt.empty()) sv.track = cat_.find(opt.lookAt);
+            if (opt.az > -900) sv.azDeg = opt.az;
+            if (opt.alt > -900) sv.altDeg = opt.alt;
+            aimAtSun_ = sv.track < 0 && opt.az <= -900;
+        }
+    }
     std::printf("%d of %d body textures loaded\n", renderer_.texturesLoaded(), cat_.size());
     return true;
 }
@@ -66,7 +97,7 @@ void App::setCenter(int c) {
     st_.center = c;
 }
 
-int App::pickAt(double mx, double my) const {
+int App::pickAt(double mx, double my, glm::dvec2* latLon) const {
     // Input is handled before the first scene update: no positions to pick from yet.
     if (scene_.pos.size() != size_t(cat_.size()) || renderer_.width() <= 0) return -1;
     // The mouse is in window coordinates, projection is in framebuffer pixels: they differ on
@@ -74,37 +105,129 @@ int App::pickAt(double mx, double my) const {
     const ImVec2 fbScale = ImGui::GetIO().DisplayFramebufferScale;
     mx *= fbScale.x;
     my *= fbScale.y;
+    const glm::dvec3 eye = camera_.eye();
+    auto surfacePoint = [&](int i, const glm::dvec3& worldDir) {
+        if (!latLon) return;
+        glm::dvec3 l = glm::transpose(scene_.orient[size_t(i)]) * glm::normalize(worldDir);
+        *latLon = glm::dvec2(std::asin(std::clamp(l.z, -1.0, 1.0)), std::atan2(l.y, l.x)) / kDeg;
+    };
+    // 1) The ray through the cursor hits a body: the nearest one wins (the ground hides what's behind it).
+    const glm::dvec3 dir = renderer_.rayDir(mx, my, camera_);
     int best = -1;
+    double bestT = 1e300;
+    for (int i = 0; i < cat_.size(); ++i) {
+        double t = raySphere(eye, dir, scene_.pos[size_t(i)], scene_.radius[size_t(i)]);
+        if (t > 0 && t < bestT) { bestT = t; best = i; }
+    }
+    if (best >= 0) {
+        surfacePoint(best, eye + dir * bestT - scene_.pos[size_t(best)]);
+        return best;
+    }
+    // 2) Small bodies: the one whose center is closest on screen, within a few pixels of its disc.
     double bestD = 1e9;
     for (int i = 0; i < cat_.size(); ++i) {
+        if (i == scene_.observer || occludedByObserver(scene_.pos[size_t(i)])) continue;
         glm::vec2 s;
         if (!renderer_.project(scene_.pos[size_t(i)], camera_, s)) continue;
-        double dist = glm::length(scene_.pos[size_t(i)] - camera_.eye());
+        double dist = glm::length(scene_.pos[size_t(i)] - eye);
         double rpx = std::max(12.0 * fbScale.y, scene_.radius[size_t(i)] * renderer_.pixelsPerUnitAt(dist, camera_));
         double d = std::hypot(s.x - mx, s.y - my);
-        // Prefer the body whose center is closest on screen, so moons beside a big planet stay clickable.
         if (d < rpx && d < bestD) { bestD = d; best = i; }
     }
+    if (best >= 0) surfacePoint(best, eye - scene_.pos[size_t(best)]);
     return best;
+}
+
+bool App::occludedByObserver(const glm::dvec3& p) const {
+    int o = scene_.observer;
+    if (o < 0 || size_t(o) >= scene_.pos.size()) return false;
+    glm::dvec3 eye = camera_.eye(), d = p - eye;
+    double len = glm::length(d);
+    if (len <= 0) return false;
+    double t = raySphere(eye, d / len, scene_.pos[size_t(o)], scene_.radius[size_t(o)]);
+    return t > 0 && t < len;
+}
+
+void App::updateSurfaceCamera() {
+    SurfaceView& sv = st_.surface;
+    if (sv.body < 0 || sv.body >= cat_.size()) {
+        sv.enabled = false;
+        camera_.firstPerson = false;
+        return;
+    }
+    const size_t b = size_t(sv.body);
+    // "Rotate with body" off: keep the surface frame from the moment it was switched off.
+    if (sv.rotate || frozenBody_ != sv.body) {
+        frozenOrient_ = scene_.orient[b];
+        frozenBody_ = sv.body;
+    }
+    const glm::dmat3& O = frozenOrient_;
+    sv.latDeg = std::clamp(sv.latDeg, -90.0, 90.0);
+    const double lat = sv.latDeg * kDeg, lon = sv.lonDeg * kDeg;
+    // Local horizon frame: up (zenith), east, north.
+    glm::dvec3 up = glm::normalize(O * glm::dvec3(std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)));
+    glm::dvec3 east = glm::cross(O[2], up);
+    if (glm::length(east) < 1e-9) east = O * glm::dvec3(-std::sin(lon), std::cos(lon), 0.0);   // at a pole
+    east = glm::normalize(east);
+    glm::dvec3 north = glm::cross(up, east);
+
+    const double R = scene_.radius[b];
+    const double h = std::max(sv.heightPct, 1e-3) * 0.01;
+    const glm::dvec3 eye = scene_.pos[b] + up * R * (1.0 + h);
+    auto aim = [&](const glm::dvec3& target) {
+        glm::dvec3 d = glm::normalize(target - eye);
+        sv.altDeg = std::asin(std::clamp(glm::dot(d, up), -1.0, 1.0)) / kDeg;
+        sv.azDeg = std::atan2(glm::dot(d, east), glm::dot(d, north)) / kDeg;
+    };
+    if (sv.track == sv.body) sv.track = -1;
+    if (sv.track >= 0 && sv.track < cat_.size()) {
+        aim(scene_.pos[size_t(sv.track)]);
+    } else if (aimAtSun_ && sv.body != scene_.sun) {
+        aim(scene_.pos[size_t(scene_.sun)]);
+        sv.altDeg = std::clamp(sv.altDeg, 8.0, 80.0);   // face the Sun's direction, but keep the horizon in view
+    }
+    aimAtSun_ = false;
+    sv.azDeg = std::fmod(std::fmod(sv.azDeg, 360.0) + 360.0, 360.0);
+    const double alt = std::clamp(sv.altDeg, -89.9, 89.9) * kDeg, az = sv.azDeg * kDeg;
+
+    camera_.firstPerson = true;
+    camera_.fpEye = eye;
+    camera_.fpForward = std::cos(alt) * (std::cos(az) * north + std::sin(az) * east) + std::sin(alt) * up;
+    camera_.fpUp = up;
+    camera_.fpNear = R * h * 0.05;
+    camera_.fovY = std::clamp(sv.fovDeg, 5.0, 120.0) * kDeg;
 }
 
 void App::handleInput(UiActions& act) {
     ImGuiIO& io = ImGui::GetIO();
+    SurfaceView& sv = st_.surface;
+    if (!io.WantCaptureMouse && sv.enabled) {
+        // First-person: wheel changes the field of view, right-drag looks around (grab the sky).
+        if (io.MouseWheel != 0) sv.fovDeg = std::clamp(sv.fovDeg * std::pow(0.9, double(io.MouseWheel)), 5.0, 120.0);
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Right) && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
+            double k = sv.fovDeg / std::max(1.0f, io.DisplaySize.y);   // degrees per window pixel
+            sv.azDeg -= double(io.MouseDelta.x) * k;
+            sv.altDeg = std::clamp(sv.altDeg + double(io.MouseDelta.y) * k, -89.9, 89.9);
+            sv.track = -1;
+        }
+    }
     if (!io.WantCaptureMouse) {
-        if (io.MouseWheel != 0) camera_.zoom(io.MouseWheel);
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Middle) && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
+        if (!sv.enabled && io.MouseWheel != 0) camera_.zoom(io.MouseWheel);
+        if (!sv.enabled && ImGui::IsMouseDown(ImGuiMouseButton_Right)) camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
+        if (!sv.enabled && ImGui::IsMouseDown(ImGuiMouseButton_Middle) && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
             glm::dvec3 fwd = glm::normalize(camera_.smoothTarget - camera_.eye());
             glm::dvec3 right = glm::normalize(glm::cross(fwd, glm::dvec3(0, 0, 1)));
             glm::dvec3 up = glm::cross(right, fwd);
             camera_.panOffset += (-double(io.MouseDelta.x) * right + double(io.MouseDelta.y) * up) *
                                  camera_.smoothDistance * 0.0015;
         }
-        int hover = pickAt(io.MousePos.x, io.MousePos.y);
+        glm::dvec2 hoverLatLon(0.0);
+        int hover = pickAt(io.MousePos.x, io.MousePos.y, &hoverLatLon);
         // Right click without dragging (dragging orbits the camera): context menu for the body.
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
             io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] < 25.0f && hover >= 0) {
             ctxBody_ = hover;
+            ctxLatLon_ = hoverLatLon;
             ImGui::OpenPopup("##bodymenu");
         }
         if (hover >= 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !ImGui::IsMouseDown(ImGuiMouseButton_Middle) &&
@@ -138,7 +261,19 @@ void App::handleInput(UiActions& act) {
         if (ImGui::IsKeyPressed(ImGuiKey_T, false)) st_.trails.show = !st_.trails.show;
         if (ImGui::IsKeyPressed(ImGuiKey_L, false)) st_.labels = !st_.labels;
         if (ImGui::IsKeyPressed(ImGuiKey_H, false)) st_.showUI = !st_.showUI;
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) act.setFollow = st_.center;
+        if (ImGui::IsKeyPressed(ImGuiKey_P, false)) st_.render.axes = !st_.render.axes;
+        if (ImGui::IsKeyPressed(ImGuiKey_V, false)) {
+            if (sv.enabled) sv.enabled = false;
+            else {
+                act.standOn = st_.follow >= 0 ? st_.follow : st_.center;
+                act.standLat = act.standOn == sv.body ? sv.latDeg : 0.0;
+                act.standLon = act.standOn == sv.body ? sv.lonDeg : 0.0;
+            }
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            if (sv.enabled) sv.enabled = false;
+            else act.setFollow = st_.center;
+        }
         if (ImGui::IsKeyPressed(ImGuiKey_F12, false)) act.screenshot = true;
         if (ImGui::IsKeyPressed(ImGuiKey_F9, false)) act.toggleRecord = true;
         if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) act.reloadShaders = true;
@@ -160,6 +295,16 @@ void App::contextMenu(UiActions& act) {
     if (ImGui::MenuItem("Follow", nullptr, st_.follow == ctxBody_)) act.setFollow = ctxBody_;
     if (ImGui::MenuItem("Zoom", "double-click")) act.zoomTo = ctxBody_;
     ImGui::Separator();
+    char stand[64];
+    std::snprintf(stand, sizeof stand, "Stand here  (%.0f%c %.0f%c)", std::abs(ctxLatLon_.x), ctxLatLon_.x >= 0 ? 'N' : 'S',
+                  std::abs(ctxLatLon_.y), ctxLatLon_.y >= 0 ? 'E' : 'W');
+    if (ImGui::MenuItem(stand, "V")) {
+        act.standOn = ctxBody_;
+        act.standLat = ctxLatLon_.x;
+        act.standLon = ctxLatLon_.y;
+    }
+    if (st_.surface.enabled && ImGui::MenuItem("Leave first-person view", "Esc")) st_.surface.enabled = false;
+    ImGui::Separator();
     if (ImGui::MenuItem("Info", nullptr, infoBody_ == ctxBody_)) act.showInfo = ctxBody_;
     ImGui::EndPopup();
 }
@@ -176,6 +321,20 @@ void App::applyActions(const UiActions& act) {
         if (!scene_.radius.empty()) camera_.distance = std::max(scene_.radius[size_t(act.zoomTo)] * 10.0, 0.05);
     }
     if (act.showInfo >= 0) infoBody_ = act.showInfo;
+    if (act.standOn >= 0 && act.standOn < cat_.size()) {
+        SurfaceView& sv = st_.surface;
+        sv.enabled = true;
+        sv.body = act.standOn;
+        sv.latDeg = std::clamp(act.standLat, -90.0, 90.0);
+        sv.lonDeg = act.standLon;
+        sv.track = -1;
+        frozenBody_ = -1;
+        aimAtSun_ = true;
+    }
+    if (act.faceSun) {
+        st_.surface.track = -1;
+        aimAtSun_ = true;
+    }
     if (act.clearTrails) trails_.reset();
     if (act.resetScale) st_.scale = sim::ScaleParams{};
     if (act.reloadShaders) renderer_.reloadShaders();
@@ -205,6 +364,7 @@ void App::updateScene() {
     scene_.pos.resize(size_t(n));
     scene_.radius.resize(size_t(n));
     scene_.orient.resize(size_t(n));
+    scene_.spin.resize(size_t(n));
     scene_.visible.assign(size_t(n), true);
     scene_.ringBodies.clear();
     for (int i = 0; i < n; ++i) {
@@ -212,6 +372,7 @@ void App::updateScene() {
                                                  : dispTo_[size_t(i)];
         scene_.radius[size_t(i)] = mapper.displayRadius(i);
         scene_.orient[size_t(i)] = eph_.orientation(i, st_.clock.jd, helio_);
+        if (st_.render.axes) scene_.spin[size_t(i)] = eph_.spinSign(i, st_.clock.jd, helio_);
         if (cat_[i].ringOuterKm > 0) scene_.ringBodies.push_back(i);
     }
     scene_.sun = 0;
@@ -243,6 +404,7 @@ void App::drawLabels() {
     }
     for (int i = 0; i < cat_.size(); ++i) {
         if (!onScreen[size_t(i)]) continue;
+        if (i == scene_.observer || occludedByObserver(scene_.pos[size_t(i)])) continue;   // below the horizon
         const astro::Body& b = cat_[i];
         double dist = glm::length(scene_.pos[size_t(i)] - camera_.eye());
         double rpx = scene_.radius[size_t(i)] * renderer_.pixelsPerUnitAt(dist, camera_) / fbScale.y;
@@ -293,6 +455,13 @@ void App::frame(double realDt) {
     if (fbw <= 0 || fbh <= 0) return;
 
     updateScene();
+
+    if (st_.surface.enabled) updateSurfaceCamera();
+    if (!st_.surface.enabled) {
+        camera_.firstPerson = false;
+        camera_.fovY = kOrbitFov;
+    }
+    scene_.observer = st_.surface.enabled ? st_.surface.body : -1;
 
     camera_.target = (st_.follow >= 0 ? scene_.pos[size_t(st_.follow)] : glm::dvec3(0.0)) + camera_.panOffset;
     // While following, track the target exactly (no lag behind fast bodies); smoothing applies to jumps.

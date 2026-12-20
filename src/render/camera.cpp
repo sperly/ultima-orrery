@@ -12,11 +12,13 @@ void Camera::update(double dt) {
 }
 
 glm::dvec3 Camera::eye() const {
+    if (firstPerson) return fpEye;
     glm::dvec3 dir(std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch));
     return smoothTarget + dir * smoothDistance;
 }
 
 glm::mat4 Camera::viewRotation() const {
+    if (firstPerson) return glm::mat4(glm::lookAt(glm::dvec3(0.0), fpForward, fpUp));
     glm::dvec3 e = eye();
     glm::dmat4 v = glm::lookAt(glm::dvec3(0.0), smoothTarget - e, glm::dvec3(0, 0, 1));
     return glm::mat4(v);
@@ -24,7 +26,7 @@ glm::mat4 Camera::viewRotation() const {
 
 glm::mat4 Camera::projection(float aspect) const {
     float f = 1.0f / std::tan(float(fovY) * 0.5f);
-    float n = float(std::max(nearPlane, smoothDistance * 1e-4));
+    float n = firstPerson ? float(fpNear) : float(std::max(nearPlane, smoothDistance * 1e-4));
     glm::mat4 p(0.0f);
     p[0][0] = f / aspect;
     p[1][1] = f;

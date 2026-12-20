@@ -139,6 +139,86 @@ void controlPanel(AppState& st, const astro::Catalog& cat, UiActions& act, bool 
     ImGui::SameLine();
     ImGui::TextDisabled("per second");
 
+    // ---- First-person ----------------------------------------------------
+    {
+        SurfaceView& sv = st.surface;
+        static bool wasEnabled = false;
+        if (sv.enabled && !wasEnabled) ImGui::SetNextItemOpen(true);   // opened by the menu, V or the command line
+        wasEnabled = sv.enabled;
+        if (ImGui::CollapsingHeader("First-person view")) {
+            help("Stand on a body's surface and look at the sky from there (V toggles, Esc leaves). Switching it on here stands on the body the camera follows. "
+                 "Right-drag looks around, the wheel zooms (field of view). Tip: right-click any body and "
+                 "choose \"Stand here\" to stand on the clicked spot. The scene uses the same exaggerated "
+                 "sizes and distances as the overview.");
+            bool on = sv.enabled;
+            if (ImGui::Checkbox("Stand on the surface", &on)) {
+                if (on) {
+                    // Stand on the body the camera looks at (as V does); keep the spot if it's the same body.
+                    act.standOn = st.follow >= 0 ? st.follow : st.center;
+                    act.standLat = act.standOn == sv.body ? sv.latDeg : 0.0;
+                    act.standLon = act.standOn == sv.body ? sv.lonDeg : 0.0;
+                } else {
+                    sv.enabled = false;
+                }
+            }
+            if (sv.enabled) {
+                help("The body you stand on. Changing it keeps the latitude and longitude.");
+                if (ImGui::BeginCombo("Stand on", cat[sv.body].name.c_str())) {
+                    for (int i = 0; i < cat.size(); ++i) {
+                        std::string label = (cat[i].kind == astro::BodyKind::Moon ? "   " : "") + cat[i].name;
+                        if (ImGui::Selectable(label.c_str(), sv.body == i)) {
+                            act.standOn = i;
+                            act.standLat = sv.latDeg;
+                            act.standLon = sv.lonDeg;
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                help("Where you stand: latitude (+ north of the equator, along the body's spin axis) and "
+                     "east longitude from the prime meridian.");
+                sliderD("Latitude", sv.latDeg, -90.0, 90.0, "%.1f deg");
+                help("East longitude of the standpoint. For tidally locked moons, 0 faces the planet.");
+                sliderD("Longitude", sv.lonDeg, -180.0, 180.0, "%.1f deg");
+                help("Keep a body in the middle of the view as it moves across the sky (e.g. Earth seen from "
+                     "the Moon). Dragging the view switches back to free looking.");
+                const char* tl = sv.track < 0 ? "(free look)" : cat[sv.track].name.c_str();
+                if (ImGui::BeginCombo("Look at", tl)) {
+                    if (ImGui::Selectable("(free look)", sv.track < 0)) sv.track = -1;
+                    for (int i = 0; i < cat.size(); ++i)
+                        if (i != sv.body && ImGui::Selectable(cat[i].name.c_str(), sv.track == i)) sv.track = i;
+                    ImGui::EndCombo();
+                }
+                ImGui::BeginDisabled(sv.track >= 0);
+                help("Look direction: compass azimuth (0 north, 90 east, 180 south, 270 west) and altitude "
+                     "above the horizon (90 = straight up). Right-drag in the view does the same.");
+                sliderD("Azimuth", sv.azDeg, 0.0, 360.0, "%.1f deg");
+                sliderD("Altitude", sv.altDeg, -89.9, 89.9, "%.1f deg");
+                ImGui::EndDisabled();
+                help("Turn towards the Sun's compass direction (with the horizon still in view).");
+                if (ImGui::SmallButton("Face the Sun")) act.faceSun = true;
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Zenith")) {
+                    sv.track = -1;
+                    sv.altDeg = 89.9;
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Horizon")) {
+                    sv.track = -1;
+                    sv.altDeg = 5.0;
+                }
+                help("Vertical field of view. Small values zoom in like a telescope (mouse wheel).");
+                sliderD("Field of view", sv.fovDeg, 5.0, 120.0, "%.0f deg");
+                help("Eye height above the ground, in percent of the body's display radius. Higher shows "
+                     "more of the curved surface; lower gives a flat horizon.");
+                sliderD("Eye height (%)", sv.heightPct, 0.05, 100.0, "%.2f", true);
+                help("On: you stand on the spinning surface, so the Sun rises and sets and the sky wheels "
+                     "past. Off: the view stays fixed against the stars while the body turns beneath you "
+                     "(easier to watch at high time rates).");
+                ImGui::Checkbox("Rotate with body", &sv.rotate);
+            }
+        }
+    }
+
     // ---- Scale -----------------------------------------------------------
     if (ImGui::CollapsingHeader("Scale", ImGuiTreeNodeFlags_DefaultOpen)) {
         sim::ScaleParams& s = st.scale;
@@ -201,31 +281,33 @@ void controlPanel(AppState& st, const astro::Catalog& cat, UiActions& act, bool 
              "Draw-in: trails start empty and grow as time runs, like a spirograph being drawn. "
              "Clear restarts them.");
         ImGui::Checkbox("Show trails", &t.show);
-        ImGui::SameLine();
-        int mode = int(t.mode);
-        ImGui::RadioButton("Instant", &mode, 0);
-        ImGui::SameLine();
-        ImGui::RadioButton("Draw-in", &mode, 1);
-        t.mode = sim::TrailSettings::Mode(mode);
-        if (t.mode == sim::TrailSettings::Mode::DrawIn) {
+        if (t.show) {
             ImGui::SameLine();
-            if (ImGui::SmallButton("Clear")) act.clearTrails = true;
+            int mode = int(t.mode);
+            ImGui::RadioButton("Instant", &mode, 0);
+            ImGui::SameLine();
+            ImGui::RadioButton("Draw-in", &mode, 1);
+            t.mode = sim::TrailSettings::Mode(mode);
+            if (t.mode == sim::TrailSettings::Mode::DrawIn) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Clear")) act.clearTrails = true;
+            }
+            help("How far back in time the trails reach. Longer trails show more loops but can get busy.");
+            sliderD("Length (years)", t.windowYears, 0.05, 250.0, "%.2f", true);
+            help("Trail smoothness: points per period of the fastest motion that matters in the "
+                 "current frame (e.g. the Moon's month in a Moon-centered view). Higher is smoother and slower.");
+            ImGui::SliderInt("Samples/orbit", &t.samplesPerOrbit, 8, 256, "%d", ImGuiSliderFlags_Logarithmic);
+            help("Cap on points per trail. If Length x Samples/orbit would exceed it, the trail is "
+                 "shortened instead of getting coarser. Very high values cost memory and frame time.");
+            ImGui::SliderInt("Max samples", &t.maxSamples, 500, 100000, "%d", ImGuiSliderFlags_Logarithmic);
+            help("Trail length, in laps, for paths that repeat: moons seen from outside their own system, "
+                 "and simple two-body views (e.g. Earth around the Moon). Keeps them from piling up.");
+            sliderD("Moon trail (orbits)", t.moonOrbits, 0.5, 50.0, "%.1f", true);
+            help("Trail line thickness in screen pixels.");
+            ImGui::SliderFloat("Width (px)", &t.width, 0.5f, 8.0f, "%.1f");
+            help("Trail brightness. Above about 1 the trails start to glow through bloom.");
+            ImGui::SliderFloat("Intensity", &t.intensity, 0.1f, 4.0f, "%.2f");
         }
-        help("How far back in time the trails reach. Longer trails show more loops but can get busy.");
-        sliderD("Length (years)", t.windowYears, 0.05, 250.0, "%.2f", true);
-        help("Trail smoothness: points per period of the fastest motion that matters in the "
-             "current frame (e.g. the Moon's month in a Moon-centered view). Higher is smoother and slower.");
-        ImGui::SliderInt("Samples/orbit", &t.samplesPerOrbit, 8, 256, "%d", ImGuiSliderFlags_Logarithmic);
-        help("Cap on points per trail. If Length x Samples/orbit would exceed it, the trail is "
-             "shortened instead of getting coarser. Very high values cost memory and frame time.");
-        ImGui::SliderInt("Max samples", &t.maxSamples, 500, 100000, "%d", ImGuiSliderFlags_Logarithmic);
-        help("Trail length, in laps, for paths that repeat: moons seen from outside their own system, "
-             "and simple two-body views (e.g. Earth around the Moon). Keeps them from piling up.");
-        sliderD("Moon trail (orbits)", t.moonOrbits, 0.5, 50.0, "%.1f", true);
-        help("Trail line thickness in screen pixels.");
-        ImGui::SliderFloat("Width (px)", &t.width, 0.5f, 8.0f, "%.1f");
-        help("Trail brightness. Above about 1 the trails start to glow through bloom.");
-        ImGui::SliderFloat("Intensity", &t.intensity, 0.1f, 4.0f, "%.2f");
     }
 
     // ---- View ------------------------------------------------------------
@@ -239,6 +321,17 @@ void controlPanel(AppState& st, const astro::Catalog& cat, UiActions& act, bool 
         ImGui::Checkbox("Starfield", &r.sky);
         ImGui::SameLine();
         ImGui::Checkbox("Markers", &r.markers);
+        help("Polar axes (P): a line through each body's spin axis. The red half points to the pole "
+             "the body turns counter-clockwise around (right-hand rule), the blue half to the other. "
+             "So the tilts stand out: Earth's red end leans 23 deg from ecliptic north, Uranus lies on "
+             "its side and Venus' red end points down (it spins backwards).");
+        ImGui::Checkbox("Polar axes", &r.axes);
+        if (r.axes) {
+            help("How far the axis reaches out of each body, in body radii (at least a few pixels).");
+            ImGui::SliderFloat("Axis length", &r.axisLength, 1.05f, 5.0f, "%.2f x radius");
+            help("Axis line thickness in pixels.");
+            ImGui::SliderFloat("Axis width (px)", &r.axisWidth, 0.5f, 6.0f, "%.1f");
+        }
         help("Overall image brightness before tone mapping, like a camera's exposure.");
         ImGui::SliderFloat("Exposure", &r.exposure, 0.2f, 4.0f, "%.2f");
         help("Strength of the glow around bright things (the Sun, bright trails). 0 turns it off.");
@@ -305,7 +398,11 @@ void helpOverlay() {
     ImGui::Text("Click body      make it the frame center");
     ImGui::Text("Double-click    center on it and zoom in");
     ImGui::Text("Right-click     body menu: center, follow, zoom, info");
-    ImGui::Text("Esc             follow frame center again");
+    ImGui::Text("Esc             follow frame center again / leave first-person");
+    ImGui::Text("Right-click     ... Stand here: first-person view from that spot");
+    ImGui::Text("V               first-person view on/off");
+    ImGui::Text("  right drag    look around      wheel  field of view");
+    ImGui::Text("P               polar axes");
     ImGui::Text("0-9             center on Sun / planets 1-8 / Pluto");
     ImGui::Text("M               center on the Moon");
     ImGui::Text("Space           pause      R  reverse");

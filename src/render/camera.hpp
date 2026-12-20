@@ -15,6 +15,11 @@ struct Camera {
     glm::dvec3 smoothTarget{0.0};
     double smoothDistance = 40.0;
 
+    // First-person override: eye, view direction and near plane set directly (surface view).
+    bool firstPerson = false;
+    glm::dvec3 fpEye{0.0}, fpForward{1, 0, 0}, fpUp{0, 0, 1};
+    double fpNear = 1e-6;
+
     void update(double dt);
     glm::dvec3 eye() const;
     glm::mat4 viewRotation() const;              // view matrix with the eye at the origin

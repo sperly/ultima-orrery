@@ -9,6 +9,22 @@ namespace render {
 namespace {
 struct TrailVertex { float pos[3]; float t; float invDur; float body; };
 struct MarkerVertex { float posSize[4]; float color[4]; };
+
+// Trail-format vertex array (also used for the polar axes, which reuse the trail shader).
+void setupTrailVao(GLVertexArray& vao, GLBuffer& vbo) {
+    vao.create();
+    vbo.create();
+    glVertexArrayVertexBuffer(vao.id, 0, vbo.id, 0, sizeof(TrailVertex));
+    for (GLuint a = 0; a < 4; ++a) glEnableVertexArrayAttrib(vao.id, a);
+    glVertexArrayAttribFormat(vao.id, 0, 3, GL_FLOAT, GL_FALSE, offsetof(TrailVertex, pos));
+    glVertexArrayAttribFormat(vao.id, 1, 1, GL_FLOAT, GL_FALSE, offsetof(TrailVertex, t));
+    glVertexArrayAttribFormat(vao.id, 2, 1, GL_FLOAT, GL_FALSE, offsetof(TrailVertex, invDur));
+    glVertexArrayAttribFormat(vao.id, 3, 1, GL_FLOAT, GL_FALSE, offsetof(TrailVertex, body));
+    for (GLuint a = 0; a < 4; ++a) glVertexArrayAttribBinding(vao.id, a, 0);
+}
+
+// Color slots in the trail palette used by the polar axes.
+constexpr int kAxisNorth = 62, kAxisSouth = 63;
 } // namespace
 
 bool Renderer::init(const astro::Catalog& cat) {
@@ -38,18 +54,9 @@ bool Renderer::init(const astro::Catalog& cat) {
     }
     skyTex_.load("2k_stars_milky_way.jpg", true);
 
-    trailVao_.create();
-    trailVbo_.create();
-    glVertexArrayVertexBuffer(trailVao_.id, 0, trailVbo_.id, 0, sizeof(TrailVertex));
-    glEnableVertexArrayAttrib(trailVao_.id, 0);
-    glEnableVertexArrayAttrib(trailVao_.id, 1);
-    glEnableVertexArrayAttrib(trailVao_.id, 2);
-    glEnableVertexArrayAttrib(trailVao_.id, 3);
-    glVertexArrayAttribFormat(trailVao_.id, 0, 3, GL_FLOAT, GL_FALSE, offsetof(TrailVertex, pos));
-    glVertexArrayAttribFormat(trailVao_.id, 1, 1, GL_FLOAT, GL_FALSE, offsetof(TrailVertex, t));
-    glVertexArrayAttribFormat(trailVao_.id, 2, 1, GL_FLOAT, GL_FALSE, offsetof(TrailVertex, invDur));
-    glVertexArrayAttribFormat(trailVao_.id, 3, 1, GL_FLOAT, GL_FALSE, offsetof(TrailVertex, body));
-    for (GLuint a = 0; a < 4; ++a) glVertexArrayAttribBinding(trailVao_.id, a, 0);
+    setupTrailVao(trailVao_, trailVbo_);
+    setupTrailVao(axisVao_, axisVbo_);
+    glNamedBufferData(axisVbo_.id, GLsizeiptr(sizeof(TrailVertex) * 4 * 64), nullptr, GL_DYNAMIC_DRAW);
 
     markerVao_.create();
     markerVbo_.create();
@@ -64,6 +71,8 @@ bool Renderer::init(const astro::Catalog& cat) {
 
     trailColors_.assign(64, glm::vec4(1.0f));
     for (int i = 0; i < n; ++i) trailColors_[size_t(i)] = glm::vec4(cat[i].color, cat[i].kind == astro::BodyKind::Moon ? 0.6f : 1.0f);
+    trailColors_[kAxisNorth] = glm::vec4(1.0f, 0.32f, 0.25f, 1.0f);
+    trailColors_[kAxisSouth] = glm::vec4(0.3f, 0.55f, 1.0f, 1.0f);
 
     glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);   // reversed-Z with [0,1] depth
     return true;
@@ -103,6 +112,13 @@ bool Renderer::project(const glm::dvec3& p, const Camera& cam, glm::vec2& out) c
     return true;
 }
 
+glm::dvec3 Renderer::rayDir(double mx, double my, const Camera& cam) const {
+    glm::dmat4 vp = glm::dmat4(cam.projection(float(w_) / float(std::max(1, h_)))) * glm::dmat4(cam.viewRotation());
+    double x = 2.0 * mx / std::max(1, w_) - 1.0, y = 1.0 - 2.0 * my / std::max(1, h_);
+    glm::dvec4 p = glm::inverse(vp) * glm::dvec4(x, y, 0.5, 1.0);   // a point in front of the eye
+    return glm::normalize(glm::dvec3(p) / p.w);
+}
+
 double Renderer::pixelsPerUnitAt(double distance, const Camera& cam) const {
     return (h_ * 0.5) / (std::tan(cam.fovY * 0.5) * std::max(distance, 1e-12));
 }
@@ -114,6 +130,7 @@ void Renderer::uploadTrails(const sim::TrailSystem& trails, const SceneFrame& sc
     verts.clear();
     trailFirst_.clear();
     trailCount_.clear();
+    trailBody_.clear();
     const auto& tr = trails.trails();
     float b = float(blend);
     for (size_t i = 0; i < tr.size(); ++i) {
@@ -133,6 +150,7 @@ void Renderer::uploadTrails(const sim::TrailSystem& trails, const SceneFrame& sc
         if (count >= 2) {
             trailFirst_.push_back(first);
             trailCount_.push_back(count);
+            trailBody_.push_back(int(i));
         }
     }
     trailVerts_ = verts.size();
@@ -144,6 +162,44 @@ void Renderer::uploadTrails(const sim::TrailSystem& trails, const SceneFrame& sc
         glInvalidateBufferData(trailVbo_.id);
     }
     if (bytes) glNamedBufferSubData(trailVbo_.id, 0, GLsizeiptr(bytes), verts.data());
+}
+
+// One line per body through its poles, drawn with the trail shader (depth-tested, so the part inside
+// the body is hidden). Fades towards the tips; north half red, south half blue.
+void Renderer::drawAxes(const SceneFrame& scene, const Camera& cam, const RenderSettings& rs, const glm::mat4& viewProj) {
+    std::vector<TrailVertex> v;
+    const glm::dvec3 eye = cam.eye();
+    const float tipT = -0.35f;   // "age" at the tips: alpha falls to about half
+    for (int i = 0; i < cat_->size() && i < 62; ++i) {
+        if (!scene.visible[size_t(i)]) continue;
+        double R = scene.radius[size_t(i)];
+        double dist = glm::length(scene.pos[size_t(i)] - eye);
+        double ppu = pixelsPerUnitAt(dist, cam);
+        if (R * ppu < 1.0) continue;
+        // At least ~10 px beyond the surface, so axes stay readable on small bodies.
+        double half = std::max(R * double(rs.axisLength), R + 10.0 / ppu);
+        glm::vec3 c(scene.pos[size_t(i)] - eye);
+        // Red half: the spin pole by the right-hand rule (the body turns counter-clockwise seen from it).
+        double s = i < int(scene.spin.size()) ? scene.spin[size_t(i)] : 1.0;
+        glm::vec3 n(glm::dvec3(scene.orient[size_t(i)][2]) * half * s);
+        auto push = [&](glm::vec3 p, float t, int slot) { v.push_back({{p.x, p.y, p.z}, t, 1.0f, float(slot)}); };
+        push(c, 0.0f, kAxisNorth);
+        push(c + n, tipT, kAxisNorth);
+        push(c, 0.0f, kAxisSouth);
+        push(c - n, tipT, kAxisSouth);
+    }
+    if (v.empty()) return;
+    glNamedBufferSubData(axisVbo_.id, 0, GLsizeiptr(v.size() * sizeof(TrailVertex)), v.data());
+    trail_.use();
+    trail_.set("uViewProj", viewProj);
+    trail_.set("uOrigin", glm::vec3(0.0f));   // vertices are already camera-relative
+    trail_.set("uNow", 0.0f);
+    trail_.set("uViewport", glm::vec2(float(w_), float(h_)));
+    trail_.set("uWidth", rs.axisWidth);
+    trail_.set("uIntensity", 1.3f);
+    trail_.setArray("uColors", trailColors_.data(), 64);
+    glBindVertexArray(axisVao_.id);
+    glDrawArrays(GL_LINES, 0, GLsizei(v.size()));
 }
 
 void Renderer::drawFullscreen() {
@@ -294,8 +350,18 @@ void Renderer::render(const SceneFrame& scene, const Camera& cam, const RenderSe
         trail_.set("uIntensity", ts.intensity);
         trail_.setArray("uColors", trailColors_.data(), 64);
         glBindVertexArray(trailVao_.id);
-        glMultiDrawArrays(GL_LINE_STRIP, trailFirst_.data(), trailCount_.data(), GLsizei(trailCount_.size()));
+        // First-person: leave out the trail of the body underfoot (it would rise out of the ground).
+        std::vector<GLint> first;
+        std::vector<GLsizei> count;
+        for (size_t k = 0; k < trailBody_.size(); ++k) {
+            if (trailBody_[k] == scene.observer) continue;
+            first.push_back(trailFirst_[k]);
+            count.push_back(trailCount_[k]);
+        }
+        if (!first.empty()) glMultiDrawArrays(GL_LINE_STRIP, first.data(), count.data(), GLsizei(first.size()));
     }
+
+    if (rs.axes) drawAxes(scene, cam, rs, viewProj);
 
     glBlendEquation(GL_FUNC_ADD);
 

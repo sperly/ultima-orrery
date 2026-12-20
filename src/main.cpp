@@ -14,7 +14,9 @@ static void usage() {
     std::puts("Ultima Orrery " ORRERY_VERSION);
     std::puts("usage: orrery [--center NAME] [--date YYYY-MM-DD] [--rate DAYS_PER_SEC] [--years N]\n"
               "              [--draw-in] [--paused] [--hide-ui] [--distance D] [--pitch DEG]\n"
-              "              [--shot FILE.png [--frames N]] [--then NAME [--then-frame N]] [--info NAME] [--version]");
+              "              [--shot FILE.png [--frames N]] [--then NAME [--then-frame N]] [--info NAME] [--axes]\n"
+              "              [--surface NAME [--lat DEG] [--lon DEG] [--look-at NAME] [--az DEG] [--alt DEG]\n"
+              "               [--fov DEG] [--eye-height PCT]] [--version]");
 }
 
 #ifdef _WIN32
@@ -51,6 +53,15 @@ int main(int argc, char** argv) {
         else if (a == "--then") opt.then = next();
         else if (a == "--info") opt.info = next();
         else if (a == "--then-frame") opt.thenFrame = std::atoi(next().c_str());
+        else if (a == "--axes") opt.axes = true;
+        else if (a == "--surface") opt.surface = next();
+        else if (a == "--lat") opt.lat = std::atof(next().c_str());
+        else if (a == "--lon") opt.lon = std::atof(next().c_str());
+        else if (a == "--look-at") opt.lookAt = next();
+        else if (a == "--az") opt.az = std::atof(next().c_str());
+        else if (a == "--alt") opt.alt = std::atof(next().c_str());
+        else if (a == "--fov") opt.fov = std::atof(next().c_str());
+        else if (a == "--eye-height") opt.eyeHeight = std::atof(next().c_str());
         else if (a == "--version" || a == "-v") { std::puts("Ultima Orrery " ORRERY_VERSION); return 0; }
         else { usage(); return a == "--help" || a == "-h" ? 0 : 2; }
     }
@@ -81,7 +92,8 @@ int main(int argc, char** argv) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    // No keyboard navigation: it would capture the keyboard whenever the panel has focus (after any
+    // click on it), swallowing the app hotkeys (H, Space, T, ...). Text fields still capture while typing.
     float xs = 1, ys = 1;
     glfwGetWindowContentScale(window, &xs, &ys);
     ImGui::StyleColorsDark();

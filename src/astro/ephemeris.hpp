@@ -22,6 +22,11 @@ public:
     // Body-fixed -> ecliptic orientation (columns: prime meridian, 90E, north pole).
     glm::dmat3 orientation(int body, double jd, const std::vector<glm::dvec3>& helio) const;
 
+    // +1 if the body spins counter-clockwise around its IAU north pole (orientation column 2),
+    // -1 if it spins the other way (Venus, Uranus, Pluto, Triton): the right-hand-rule spin pole
+    // is then the IAU south pole.
+    double spinSign(int body, double jd, const std::vector<glm::dvec3>& helio) const;
+
     const Catalog& catalog() const { return cat_; }
 
 private:

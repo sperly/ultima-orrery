@@ -10,6 +10,19 @@
 
 struct GLFWwindow;
 
+// First-person view from a point on a body's surface.
+struct SurfaceView {
+    bool enabled = false;
+    int body = 3;              // body stood on (Earth)
+    double latDeg = 0, lonDeg = 0;   // planetocentric latitude, east longitude
+    double azDeg = 0;          // look direction: azimuth from north towards east
+    double altDeg = 10;        // and altitude above the horizon
+    double heightPct = 1.0;    // eye height above the surface, % of the display radius
+    double fovDeg = 70;        // vertical field of view
+    bool rotate = true;        // turn with the body (sunrise/sunset); off: stay fixed against the stars
+    int track = -1;            // keep this body in the middle of the view (-1 = look freely)
+};
+
 // Everything the UI can read or change.
 struct AppState {
     sim::Clock clock;
@@ -18,6 +31,7 @@ struct AppState {
     render::RenderSettings render;
     int center = 0;              // frame origin body
     int follow = 0;              // camera target body (-1 = free)
+    SurfaceView surface;
     bool labels = true;
     bool showUI = true;
     bool smoothTransitions = true;
@@ -39,6 +53,9 @@ struct UiActions {
     int setFollow = -2;
     int zoomTo = -1;     // follow + move the camera close
     int showInfo = -1;
+    int standOn = -1;    // enter the first-person view on this body at standLat/standLon (degrees)
+    double standLat = 0, standLon = 0;
+    bool faceSun = false;
     bool screenshot = false;
     bool toggleRecord = false;
     bool clearTrails = false;
@@ -63,6 +80,13 @@ struct LaunchOptions {
     std::string info;          // open the info panel for this body
     std::string then;          // switch to this center after `thenFrame` frames (scripted demos)
     int thenFrame = 30;
+    bool axes = false;         // show polar axes
+    std::string surface;       // start in first-person view on this body
+    double lat = 0, lon = 0;   // surface point (degrees)
+    double az = -999, alt = -999;   // look direction (degrees); default: towards the Sun
+    std::string lookAt;        // keep this body in view
+    double fov = 0;            // first-person field of view (degrees)
+    double eyeHeight = 0;      // eye height, % of the body radius
 };
 
 class App {
@@ -79,7 +103,11 @@ private:
     void setCenter(int c);
     void updateScene();
     void drawLabels();
-    int pickAt(double mx, double my) const;   // body under the cursor, or -1
+    // Body under the cursor, or -1. If `latLon` is given, receives the surface point under the cursor
+    // (degrees; the point facing the camera when the cursor is beside a small body).
+    int pickAt(double mx, double my, glm::dvec2* latLon = nullptr) const;
+    void updateSurfaceCamera();
+    bool occludedByObserver(const glm::dvec3& p) const;
     void contextMenu(UiActions& act);
 
     GLFWwindow* window_ = nullptr;
@@ -103,6 +131,10 @@ private:
     bool pendingUiCapture_ = false, pendingScreenshot_ = false;
     LaunchOptions opt_;
     int ctxBody_ = -1;    // body the right-click menu is open for
+    glm::dvec2 ctxLatLon_{0.0};   // surface point that was right-clicked
+    bool aimAtSun_ = false;       // next surface-camera update: face the Sun
+    glm::dmat3 frozenOrient_{1.0};   // surface frame used while "rotate with body" is off
+    int frozenBody_ = -1;
     int infoBody_ = -1;   // body shown in the info panel
     int frameNo_ = 0;
     bool exit_ = false;

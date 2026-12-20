@@ -33,6 +33,17 @@ void Ephemeris::computeAll(double jd, std::vector<glm::dvec3>& out) const {
     for (int i = 0; i < cat_.size(); ++i) out[size_t(i)] = heliocentric(i, jd);
 }
 
+double Ephemeris::spinSign(int body, double jd, const std::vector<glm::dvec3>& helio) const {
+    const Body& b = cat_[body];
+    if (b.rotation.tidallyLocked && b.parent >= 0) {
+        // Synchronous rotation turns the same way the body orbits its parent.
+        glm::dvec3 r0 = relative(body, jd), r1 = relative(body, jd + 0.01);
+        glm::dvec3 pole = orientation(body, jd, helio)[2];
+        return glm::dot(glm::cross(r0, r1), pole) >= 0 ? 1.0 : -1.0;
+    }
+    return b.rotation.Wdot >= 0 ? 1.0 : -1.0;
+}
+
 glm::dmat3 Ephemeris::orientation(int body, double jd, const std::vector<glm::dvec3>& helio) const {
     const Body& b = cat_[body];
     const RotationModel& r = b.rotation;

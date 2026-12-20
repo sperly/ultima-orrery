@@ -78,8 +78,10 @@ To release: bump the version in `CMakeLists.txt`, add a `CHANGELOG.md` section, 
 | Right drag / middle drag / wheel | orbit / pan / zoom |
 | Click a body | make it the frame center (animated switch) |
 | Double-click a body | center on it and zoom in close |
-| Right-click a body | menu: Center, Follow, Zoom, Info (info panel on the right) |
-| Esc | camera follows the frame center again |
+| Right-click a body | menu: Center, Follow, Zoom, Stand here, Info (info panel on the right) |
+| Esc | camera follows the frame center again; leaves the first-person view |
+| `V` | first-person view on/off (right drag looks around, wheel sets the field of view) |
+| `P` | polar axes |
 | `0`–`9`, `M` | center on Sun, Mercury … Neptune, Pluto, Moon |
 | Space, `R`, `[` `]` | pause, reverse, slower/faster |
 | `T`, `L`, `H` | trails, labels, hide UI |
@@ -90,6 +92,16 @@ The panel covers everything else: any body as center (all 24), date jumps, time-
 sliders (power or log distance compression, size exaggeration, moon spread), trail length/density,
 *Instant* vs *Draw-in* trails, bloom/exposure, and capture settings.
 
+**Polar axes** draw a line through each body's spin axis. The red half points to the pole the body turns
+counter-clockwise around (right-hand rule) and the blue half to the other, so Earth's 23° tilt, Uranus
+lying on its side and Venus' backwards spin (red end pointing down) are easy to see.
+
+**First-person view** puts the camera on a body's surface. Right-click a body and pick *Stand here*, or
+use the *First-person view* section: choose the body, latitude/longitude, look direction (or *Look at*
+to keep a body centered, e.g. Earth from the Moon), field of view and eye height. By default you turn
+with the body, so the Sun rises and sets; untick *Rotate with body* to stay fixed against the stars.
+The sky uses the same exaggerated sizes and distances as the overview.
+
 Recording steps simulated time by `rate / fps` each frame, so videos play smoothly whatever the render
 speed. With `ffmpeg` on PATH it writes an mp4; otherwise a PNG sequence. Output goes to `captures/`.
 
@@ -99,6 +111,9 @@ speed. With `ffmpeg` on PATH it writes an mp4; otherwise a PNG sequence. Output 
 ./build/orrery --center Moon --date 2027-01-01 --years 8 --rate 30
 ./build/orrery --center Io --hide-ui --paused --shot io.png --frames 60   # render one image and exit
 ./build/orrery --center Sun --then Moon --then-frame 60 ...               # scripted frame switch
+./build/orrery --axes                                                     # polar axes on
+./build/orrery --surface Moon --lat 0 --lon 0 --look-at Earth --fov 60    # first-person: Earth from the Moon
+./build/orrery --surface Saturn --lat 25 --az 180 --alt 15 --fov 90       # look at the rings from Saturn
 ```
 
 ## How it works

@@ -89,3 +89,30 @@ TEST_CASE("Moon obeys Cassini's laws") {
         CHECK(std::acos(glm::dot(spin, n)) / kDeg == doctest::Approx(6.68).epsilon(0.04));
     }
 }
+
+TEST_CASE("spin direction: right-hand-rule pole vs IAU north") {
+    const auto& cat = astro::Catalog::solarSystem();
+    astro::Ephemeris eph(cat);
+    std::vector<glm::dvec3> helio;
+    const double jd = 2451545.0;
+    eph.computeAll(jd, helio);
+    auto spin = [&](const char* n) { return eph.spinSign(cat.find(n), jd, helio); };
+    CHECK(spin("Earth") == 1.0);
+    CHECK(spin("Mars") == 1.0);
+    CHECK(spin("Jupiter") == 1.0);
+    CHECK(spin("Venus") == -1.0);
+    CHECK(spin("Uranus") == -1.0);
+    CHECK(spin("Moon") == 1.0);
+    CHECK(spin("Io") == 1.0);
+    // Right-hand-rule spin poles: Earth's within 23.4 deg of ecliptic north, Venus' near ecliptic south.
+    auto spinPole = [&](const char* n) {
+        int i = cat.find(n);
+        return eph.orientation(i, jd, helio)[2] * eph.spinSign(i, jd, helio);
+    };
+    CHECK(std::acos(spinPole("Earth").z) * 180 / 3.14159265358979 == doctest::Approx(23.44).epsilon(0.01));
+    CHECK(std::acos(spinPole("Venus").z) * 180 / 3.14159265358979 > 170.0);
+    CHECK(std::acos(spinPole("Uranus").z) * 180 / 3.14159265358979 == doctest::Approx(97.8).epsilon(0.01));
+    // Synchronous moons spin the way they orbit: Titania with Uranus, Triton (retrograde) against Neptune.
+    CHECK(glm::dot(spinPole("Titania"), spinPole("Uranus")) > 0.99);
+    CHECK(glm::dot(spinPole("Triton"), spinPole("Neptune")) < -0.85);
+}
